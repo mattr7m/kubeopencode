@@ -5,6 +5,7 @@ package controller
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -284,6 +285,19 @@ const (
 	// Uses "|| true" to gracefully handle cases where the model warmup fails
 	// (e.g. network issues) without blocking task execution.
 	OpenCodeModelsWarmupCmd = "/tools/opencode models --refresh 2>/dev/null || true"
+
+	// DefaultAttachWaitSeconds bounds how long an agentRef Task Pod waits for the
+	// Agent server to answer its health check before running --attach. A server
+	// resuming from standby with a large session database can take minutes to
+	// serve, and a single refused connection would otherwise fail the Task.
+	DefaultAttachWaitSeconds = 600
+
+	// attachWaitScript polls the server's health path over bash /dev/tcp until it
+	// returns 200. The attach image has bash but no curl or wget. Arguments:
+	// $1 host, $2 port, $3 health path.
+	attachWaitScript = `until { exec 3<>"/dev/tcp/$1/$2"; } 2>/dev/null &&
+  printf "GET %s HTTP/1.0\r\nHost: %s\r\n\r\n" "$3" "$1" >&3 &&
+  read -t 5 -r status <&3 && [[ $status == *" 200 "* ]]; do exec 3>&-; sleep 3; done`
 
 	// PluginsVolumeName is the name of the emptyDir volume for installed plugins.
 	PluginsVolumeName = "plugins-volume"
@@ -1675,9 +1689,11 @@ func buildPod(task *kubeopenv1alpha1.Task, podName string, cfg agentConfig, cont
 			// events are generated. This gives natural OpenCode TUI-style output
 			// in pod logs.
 			// For interactive sessions, users use `opencode attach` directly.
+			// The Pod first waits for the server to answer its health check, since
+			// it can be scheduled before a just-resumed server is reachable.
 			agentCommand = []string{
 				"sh", "-c",
-				fmt.Sprintf(`%s; /tools/opencode run --attach %s --title %s "$(cat %s/task.md)"`, OpenCodeSymlinkCmd, serverURL, shellEscape(sessionTitle), cfg.workspaceDir),
+				fmt.Sprintf(`%s; %s/tools/opencode run --attach %s --title %s "$(cat %s/task.md)"`, OpenCodeSymlinkCmd, attachWaitCmd(serverURL), serverURL, shellEscape(sessionTitle), cfg.workspaceDir),
 			}
 		} else {
 			// templateRef path: run standalone OpenCode instance.
@@ -1843,6 +1859,21 @@ func sessionTitle(task *kubeopenv1alpha1.Task) string {
 }
 
 // shellEscape wraps a string in single quotes for safe use in shell commands.
+// attachWaitCmd returns a shell command, terminated with "; ", that waits up to
+// DefaultAttachWaitSeconds for the server at serverURL to return 200 on its
+// health path. On timeout it logs and falls through, so --attach still runs and
+// reports the real error. Returns "" when serverURL has no explicit host and port.
+func attachWaitCmd(serverURL string) string {
+	u, err := url.Parse(serverURL)
+	if err != nil || u.Hostname() == "" || u.Port() == "" {
+		return ""
+	}
+	return fmt.Sprintf(`timeout %d bash -c %s _ %s %s %s || echo %s >&2; `,
+		DefaultAttachWaitSeconds, shellEscape(attachWaitScript),
+		shellEscape(u.Hostname()), shellEscape(u.Port()), shellEscape(ServerHealthPath),
+		shellEscape(fmt.Sprintf("kubeopencode: server %s not ready after %ds, attaching anyway", serverURL, DefaultAttachWaitSeconds)))
+}
+
 func shellEscape(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
