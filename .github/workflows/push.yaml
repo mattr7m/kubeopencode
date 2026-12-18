@@ -16,7 +16,8 @@ on:
 env:
   GO_VERSION: "1.26"
   IMG_REGISTRY: ghcr.io
-  IMG_ORG: kubeopencode
+  # Publish under the repository owner (ghcr.io/<owner>/...), not upstream.
+  IMG_ORG: ${{ github.repository_owner }}
   IMG_NAME: kubeopencode
 
 jobs:
@@ -356,4 +357,4 @@ jobs:
         run: |
           mkdir -p dist
           helm package charts/kubeopencode -d dist/
-          helm push dist/kubeopencode-*.tgz oci://ghcr.io/kubeopencode/helm-charts
+          helm push dist/kubeopencode-*.tgz oci://${{ env.IMG_REGISTRY }}/${{ env.IMG_ORG }}/helm-charts
