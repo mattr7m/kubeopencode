@@ -52,7 +52,7 @@ func init() {
 		"Base URL for the UI (e.g., /kubeopencode). Empty means root path.")
 	serverCmd.Flags().BoolVar(&serverAuthEnabled, "auth-enabled", false,
 		"Enable token-based authentication for API requests")
-	serverCmd.Flags().BoolVar(&serverAuthAllowAnon, "auth-allow-anonymous", true,
+	serverCmd.Flags().BoolVar(&serverAuthAllowAnon, "auth-allow-anonymous", false,
 		"Allow anonymous requests when auth is enabled (for development)")
 	serverCmd.Flags().StringSliceVar(&serverCORSAllowedOri, "cors-allowed-origins", nil,
 		"Comma-separated list of allowed CORS origins (e.g., 'http://localhost:3000,https://dashboard.example.com')")
