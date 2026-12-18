@@ -8,6 +8,8 @@
 
 > **Archived**: This repository has been archived and is no longer maintained. No further features, bug fixes, or releases are planned. The last release is v0.1.9. Existing code and releases remain available under the MIT License.
 
+> **This fork** (`mattr7m/kubeopencode`) carries fixes on top of upstream v0.1.9 for a cluster that still runs it. Its CI publishes the controller image and chart to `ghcr.io/mattr7m/` (see [.github/GHCR_SETUP.md](.github/GHCR_SETUP.md)); the agent images stay upstream's.
+
 <p align="center">
   <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License"></a>
   <a href="https://goreportcard.com/report/github.com/kubeopencode/kubeopencode"><img src="https://goreportcard.com/badge/github.com/kubeopencode/kubeopencode" alt="Go Report Card"></a>
