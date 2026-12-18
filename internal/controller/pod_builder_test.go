@@ -6,7 +6,11 @@ package controller
 
 import (
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os/exec"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -2066,6 +2070,16 @@ func TestBuildPod_AgentRef_WithAttachCommand(t *testing.T) {
 	if !strings.Contains(container.Command[2], "kubeopencode/default/test-task") {
 		t.Errorf("Command --title should contain deterministic session title, got: %s", container.Command[2])
 	}
+	// Verify the command waits for the server before attaching
+	wait := attachWaitCmd(serverURL)
+	if wait == "" {
+		t.Fatal("attachWaitCmd returned empty for a valid server URL")
+	}
+	waitIdx := strings.Index(container.Command[2], wait)
+	attachIdx := strings.Index(container.Command[2], "/tools/opencode run --attach")
+	if waitIdx < 0 || attachIdx < 0 || waitIdx > attachIdx {
+		t.Errorf("Command should run the server wait before --attach, got: %s", container.Command[2])
+	}
 }
 
 func TestBuildPod_AgentRef_WithCustomCommand_KeepsExecutorImage(t *testing.T) {
@@ -2107,6 +2121,10 @@ func TestBuildPod_AgentRef_WithCustomCommand_KeepsExecutorImage(t *testing.T) {
 	if strings.Contains(strings.Join(container.Command, " "), "--attach") {
 		t.Errorf("Custom command should NOT contain --attach flag")
 	}
+	// Verify custom command is used as-is, without the server wait
+	if strings.Join(container.Command, " ") != "sh -c echo hello" {
+		t.Errorf("Custom command should be unchanged, got: %v", container.Command)
+	}
 }
 
 func TestBuildPod_TemplateRef_WithoutAttachCommand(t *testing.T) {
@@ -2145,6 +2163,10 @@ func TestBuildPod_TemplateRef_WithoutAttachCommand(t *testing.T) {
 	// Verify the command does NOT include --attach
 	if strings.Contains(container.Command[2], "--attach") {
 		t.Errorf("Command should NOT contain --attach flag in Pod mode")
+	}
+	// Verify there is no server to wait for in Pod mode
+	if strings.Contains(container.Command[2], "/dev/tcp") {
+		t.Errorf("Command should NOT wait for a server in Pod mode, got: %s", container.Command[2])
 	}
 	if !strings.Contains(container.Command[2], "/tools/opencode run") {
 		t.Errorf("Command should use /tools/opencode run")
@@ -4851,5 +4873,60 @@ func TestBuildOTelEnvVars_DeterministicOutput(t *testing.T) {
 	}
 	if !strings.HasPrefix(headersValue, "a-header=") {
 		t.Errorf("headers should be sorted, expected a-header first, got: %s", headersValue)
+	}
+}
+
+func TestAttachWaitCmd(t *testing.T) {
+	cmd := attachWaitCmd("http://test-agent.default.svc.cluster.local:4096")
+	for _, want := range []string{
+		fmt.Sprintf("timeout %d bash -c ", DefaultAttachWaitSeconds),
+		"/dev/tcp/$1/$2",
+		"'test-agent.default.svc.cluster.local' '4096' '" + ServerHealthPath + "'",
+		"|| echo ",
+	} {
+		if !strings.Contains(cmd, want) {
+			t.Errorf("attachWaitCmd() = %q, want it to contain %q", cmd, want)
+		}
+	}
+	if !strings.HasSuffix(cmd, "; ") {
+		t.Errorf("attachWaitCmd() = %q, want it to end with \"; \"", cmd)
+	}
+
+	for _, serverURL := range []string{"", "http://no-port.default.svc", "://bad"} {
+		if got := attachWaitCmd(serverURL); got != "" {
+			t.Errorf("attachWaitCmd(%q) = %q, want empty", serverURL, got)
+		}
+	}
+}
+
+// TestAttachWaitCmd_Shell runs the generated wait against a local server that
+// is unhealthy on the first check, then healthy.
+func TestAttachWaitCmd_Shell(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash not available")
+	}
+	if _, err := exec.LookPath("timeout"); err != nil {
+		t.Skip("timeout not available")
+	}
+
+	var checks atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != ServerHealthPath || checks.Add(1) < 2 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	out, err := exec.Command("sh", "-c", attachWaitCmd(srv.URL)+"echo attached").CombinedOutput()
+	if err != nil {
+		t.Fatalf("wait command failed: %v\n%s", err, out)
+	}
+	if strings.TrimSpace(string(out)) != "attached" {
+		t.Errorf("output = %q, want only %q", out, "attached")
+	}
+	if n := checks.Load(); n < 2 {
+		t.Errorf("server checked %d times, want at least 2", n)
 	}
 }
